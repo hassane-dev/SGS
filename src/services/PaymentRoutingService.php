@@ -27,10 +27,14 @@ class PaymentRoutingService {
                     'orange money' => 'MOMO_ORANGE',
                     'mtn mobile money' => 'MOMO_MTN',
                     'cheque' => 'CHEQUE',
-                    'virement' => 'VIREMENT'
+                    'virement' => 'VIREMENT',
+                    'virement bancaire' => 'VIREMENT'
                 ];
                 $cleanKey = str_replace(['é', 'è', 'ê', 'ë'], 'e', mb_strtolower(trim($modePaiementIdOrCode), 'UTF-8'));
-                $targetCode = $codeMap[$cleanKey] ?? 'ESPECES';
+                if (!isset($codeMap[$cleanKey])) {
+                    throw new Exception("Mode de paiement invalide : '" . trim((string)$modePaiementIdOrCode) . "'. Choisissez un mode de paiement configuré.");
+                }
+                $targetCode = $codeMap[$cleanKey];
                 $mode = ModePaiement::findByCode($lyceeId, $targetCode);
             }
         }
@@ -104,27 +108,16 @@ class PaymentRoutingService {
                 $targetCompteId = (int)$options['compte_id'];
             }
 
-            // 3. Fallback: Find active account matching channel type or create default virtual account
+            // 3. Find only an active account matching the channel type.
             if (!$targetCompteId) {
                 $stmtVirtual = $db->prepare("
                     SELECT id FROM comptes_financiers
-                    WHERE lycee_id = :lycee_id AND type_compte = :type_canal AND statut = 'actif'
+                    WHERE lycee_id = :lycee_id AND type_compte = :type_canal
+                      AND est_coffre = 0 AND statut = 'actif'
                     LIMIT 1
                 ");
                 $stmtVirtual->execute(['lycee_id' => $lyceeId, 'type_canal' => $typeCanal]);
                 $targetCompteId = $stmtVirtual->fetchColumn();
-
-                if (!$targetCompteId) {
-                    // Fallback to any non-coffre active account or default
-                    $stmtDefVirtual = $db->prepare("
-                        SELECT id FROM comptes_financiers
-                        WHERE lycee_id = :lycee_id AND est_coffre = 0 AND statut = 'actif'
-                        ORDER BY (CASE WHEN type_compte = :type_canal THEN 1 ELSE 2 END)
-                        LIMIT 1
-                    ");
-                    $stmtDefVirtual->execute(['lycee_id' => $lyceeId, 'type_canal' => $typeCanal]);
-                    $targetCompteId = (int)$stmtDefVirtual->fetchColumn();
-                }
             }
         }
 
@@ -134,8 +127,24 @@ class PaymentRoutingService {
 
         // Verify Vault Safety Invariant
         $targetCompte = CompteFinancier::findById($targetCompteId);
+        if (!$targetCompte || (int)$targetCompte['lycee_id'] !== (int)$lyceeId) {
+            throw new Exception("Le compte destinataire n'appartient pas à cet établissement.");
+        }
+        if ($targetCompte['statut'] !== 'actif') {
+            throw new Exception("Le compte destinataire est suspendu.");
+        }
         if (!empty($targetCompte['est_coffre'])) {
             throw new Exception("Sécurité Trésorerie : Un paiement ordinaire ne peut pas être crédité directement sur le Coffre Principal.");
+        }
+        if ($typeCanal !== 'especes') {
+            $requiredAccountType = [
+                'mobile_money' => 'mobile_money',
+                'banque' => 'banque',
+                'autre' => 'autre'
+            ][$typeCanal] ?? null;
+            if ($targetCompte['type_compte'] === 'caisse' || ($requiredAccountType && $targetCompte['type_compte'] !== $requiredAccountType)) {
+                throw new Exception("Aucun compte financier actif du type '" . ($requiredAccountType ?? $typeCanal) . "' n'est configuré pour le mode '" . $mode['libelle'] . "'.");
+            }
         }
 
         return [

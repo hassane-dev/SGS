@@ -304,6 +304,43 @@
                     </div>
                 </div>
 
+                <?php if (!empty($regularisationMovements)): ?>
+                    <div class="card mb-3 border border-warning">
+                        <div class="card-header bg-light-warning">
+                            <h5 class="mb-0 text-warning-emphasis">
+                                <i class="ph-duotone ph-scales me-2"></i><?= _("Régularisations d'audit") ?>
+                            </h5>
+                            <small class="text-muted"><?= _("Ces ajustements sont présentés séparément et ne sont pas comptés comme des encaissements opérationnels.") ?></small>
+                        </div>
+                        <div class="card-body p-0">
+                            <div class="table-responsive">
+                                <table class="table table-hover mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th><?= _("Date") ?></th>
+                                            <th><?= _("Référence") ?></th>
+                                            <th><?= _("Motif") ?></th>
+                                            <th class="text-end"><?= _("Ajustement du compte") ?></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <?php foreach ($regularisationMovements as $rm): ?>
+                                            <tr>
+                                                <td><?= htmlspecialchars($rm['date_mouvement']) ?></td>
+                                                <td><code><?= htmlspecialchars($rm['reference_transaction'] ?: '-') ?></code></td>
+                                                <td><small class="text-muted"><?= htmlspecialchars($rm['motif']) ?></small></td>
+                                                <td class="text-end fw-bold <?= $rm['type_mouvement'] === 'entree' ? 'text-success' : 'text-danger' ?>">
+                                                    <?= $rm['type_mouvement'] === 'entree' ? '+' : '-' ?> <?= number_format($rm['montant'], 2, ',', ' ') ?> FCFA
+                                                </td>
+                                            </tr>
+                                        <?php endforeach; ?>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                <?php endif; ?>
+
                 <!-- Separate Card for Clôture Transfers & Vault Remittances -->
                 <?php if (!empty($transferMovements)): ?>
                     <div class="card border border-primary">

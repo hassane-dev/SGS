@@ -149,12 +149,17 @@ class SessionCaisseController {
 
         $movements = [];
         $transferMovements = [];
+        $regularisationMovements = [];
         $totalEntrees = 0.00;
         $totalSorties = 0.00;
 
         foreach ($allMovements as $m) {
             if (in_array($m['evenement_type'], ['remise_coffre_sortie', 'remise_coffre_entree'])) {
                 $transferMovements[] = $m;
+            } elseif ($m['evenement_type'] === 'correction') {
+                // Les corrections d'audit sont traçables, mais ne sont pas des
+                // encaissements ou décaissements opérationnels de la session.
+                $regularisationMovements[] = $m;
             } else {
                 $movements[] = $m;
                 // Scope operational balance calculations strictly to the session's cash account
@@ -168,7 +173,9 @@ class SessionCaisseController {
             }
         }
 
-        $soldeTheorique = (float)$session['solde_ouverture'] + $totalEntrees - $totalSorties;
+        $soldeTheorique = $session['statut'] === 'ouverte'
+            ? (float)$session['solde_ouverture'] + $totalEntrees - $totalSorties
+            : (float)$session['solde_theorique'];
 
         // Fetch destination coffre details for validation overview
         $coffreId = CompteFinancier::findCoffreByLycee($session['lycee_id']);
@@ -179,6 +186,7 @@ class SessionCaisseController {
             'compte' => $compte,
             'movements' => $movements,
             'transferMovements' => $transferMovements,
+            'regularisationMovements' => $regularisationMovements,
             'totalEntrees' => $totalEntrees,
             'totalSorties' => $totalSorties,
             'soldeTheorique' => $soldeTheorique,
@@ -246,7 +254,7 @@ class SessionCaisseController {
                     FROM mouvements_tresorerie
                     WHERE session_caisse_id = :session_id
                       AND compte_id = :compte_id
-                      AND evenement_type NOT IN ('remise_coffre_sortie', 'remise_coffre_entree')
+                      AND evenement_type NOT IN ('correction', 'remise_coffre_sortie', 'remise_coffre_entree')
                 ");
                 $stmt->execute([
                     'session_id' => $id,

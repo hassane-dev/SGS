@@ -270,12 +270,33 @@ class SessionCaisse {
                 throw new Exception("Le compte comptable général associé au Coffre Principal n'est pas configuré. Veuillez lier ce compte financier au plan comptable avant de valider.");
             }
 
-            // 2. Traitement de l'Écart de Caisse
+            // 2. Audit de l'écart et rapprochement du solde physique.
+            // L'écart compare le comptage réel au journal de la session. Il ne
+            // représente pas forcément un mouvement à ajouter au compte : une
+            // recette peut déjà être dans le solde du compte sans être liée à
+            // cette session historique.
             $ecart = (float)$session['ecart'];
-            if (abs($ecart) > 0.01) {
-                $type_ecart = $ecart > 0 ? 'positif' : 'negatif';
-                $montant_ecart = abs($ecart);
+            $soldeReel = (float)($session['solde_reel'] ?? 0);
+            $ajustementCompte = $soldeReel - (float)$caisse['solde_courant'];
+            $ecartSignificatif = abs($ecart) > 0.01;
+            $ajustementSignificatif = abs($ajustementCompte) > 0.01;
+
+            if ($ecartSignificatif || $ajustementSignificatif) {
+                $type_ecart = $ecartSignificatif
+                    ? ($ecart > 0 ? 'positif' : 'negatif')
+                    : ($ajustementCompte > 0 ? 'positif' : 'negatif');
+                $montant_ecart = $ecartSignificatif ? abs($ecart) : abs($ajustementCompte);
                 $reference_audit = 'REG-SESSION-' . $session['id'] . '-' . time() . '-' . rand(1000, 9999);
+                $motifAudit = trim((string)$motif_validation);
+                if ($motifAudit === '') {
+                    $motifAudit = "Régularisation d'écart : " . ($session['justificatif_ecart'] ?? '');
+                }
+                $motifAudit .= ($motifAudit !== '' ? "\n" : '') . sprintf(
+                    "Écart déclaré : %+.2f FCFA; solde du compte avant validation : %.2f FCFA; ajustement réellement appliqué au compte : %+.2f FCFA.",
+                    $ecart,
+                    (float)$caisse['solde_courant'],
+                    $ajustementCompte
+                );
 
                 // Insert into regularisations_ecarts
                 $stmt_reg = $db->prepare("
@@ -291,7 +312,7 @@ class SessionCaisse {
                     'session_caisse_id' => $session['id'],
                     'montant' => $montant_ecart,
                     'type_ecart' => $type_ecart,
-                    'motif' => !empty($motif_validation) ? $motif_validation : ("Régularisation d'écart : " . ($session['justificatif_ecart'] ?? '')),
+                    'motif' => $motifAudit,
                     'constate_par' => $session['user_id'],
                     'approuve_par' => $valide_par,
                     'reference_audit' => $reference_audit
@@ -299,35 +320,40 @@ class SessionCaisse {
 
                 $regularisationId = $db->lastInsertId();
 
-                // Insert into mouvements_tresorerie via TreasuryService
-                require_once __DIR__ . '/TreasuryService.php';
-                TreasuryService::registerMovement([
-                    'lycee_id' => $session['lycee_id'],
-                    'compte_id' => $session['compte_id'],
-                    'session_caisse_id' => $session['id'],
-                    'type_mouvement' => $ecart > 0 ? 'entree' : 'sortie',
-                    'montant' => $montant_ecart,
-                    'mode_paiement' => 'Espèces',
-                    'reference_transaction' => $reference_audit,
-                    'source_type' => 'regularisations_ecarts',
-                    'source_id' => $regularisationId,
-                    'evenement_type' => 'correction',
-                    'motif' => "Régularisation d'écart de caisse (Session N°" . $session['id'] . ")",
-                    'user_id' => $valide_par
-                ]);
+                // Ne modifier le compte que du montant nécessaire pour le
+                // rapprocher du comptage réel. L'écart reste tracé ci-dessus,
+                // mais ne recrédite pas une recette déjà présente au solde.
+                if ($ajustementSignificatif) {
+                    require_once __DIR__ . '/TreasuryService.php';
+                    TreasuryService::registerMovement([
+                        'lycee_id' => $session['lycee_id'],
+                        'compte_id' => $session['compte_id'],
+                        'session_caisse_id' => $session['id'],
+                        'type_mouvement' => $ajustementCompte > 0 ? 'entree' : 'sortie',
+                        'montant' => abs($ajustementCompte),
+                        'mode_paiement' => 'Espèces',
+                        'reference_transaction' => $reference_audit,
+                        'source_type' => 'regularisations_ecarts',
+                        'source_id' => $regularisationId,
+                        'evenement_type' => 'correction',
+                        'motif' => "Rapprochement du solde physique de la Session N°" . $session['id'],
+                        'user_id' => $valide_par
+                    ]);
 
-                // Generate General Ledger double entry in General Accounting
-                require_once __DIR__ . '/../services/ComptabiliteService.php';
-                ComptabiliteService::genererEcritureAutomatique(
-                    $ecart > 0 ? 'ecart_positif' : 'ecart_negatif',
-                    $montant_ecart,
-                    $session['lycee_id'],
-                    (string)$session['id'],
-                    $valide_par,
-                    'regularisations_ecarts',
-                    $regularisationId,
-                    date('Y-m-d')
-                );
+                    // L'écriture comptable suit le mouvement réellement appliqué,
+                    // pas l'écart théorique qui peut déjà être dans le compte.
+                    require_once __DIR__ . '/../services/ComptabiliteService.php';
+                    ComptabiliteService::genererEcritureAutomatique(
+                        $ajustementCompte > 0 ? 'ecart_positif' : 'ecart_negatif',
+                        abs($ajustementCompte),
+                        $session['lycee_id'],
+                        (string)$session['id'],
+                        $valide_par,
+                        'regularisations_ecarts',
+                        $regularisationId,
+                        date('Y-m-d')
+                    );
+                }
             }
 
             // 3. Traitement de la Remise au Coffre Principal

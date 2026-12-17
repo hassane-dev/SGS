@@ -103,6 +103,13 @@ class TreasuryService {
         $isEspeces = in_array($modeClean, ['especes']);
         $isTechnicalClosureMvt = in_array($evenementType, ['correction', 'remise_coffre_sortie', 'remise_coffre_entree']);
 
+        if (!$isTechnicalClosureMvt && $compte['type_compte'] === 'caisse' && !$isEspeces) {
+            throw new Exception("Un paiement par banque ou mobile money ne peut pas être enregistré dans une caisse physique.");
+        }
+        if (!$isTechnicalClosureMvt && $isEspeces && $compte['type_compte'] !== 'caisse') {
+            throw new Exception("Un paiement en espèces doit être enregistré dans un compte de caisse physique.");
+        }
+
         // Cas A : $sessionCaisseId est explicitement fourni
         if ($sessionCaisseId) {
             $sessionObj = SessionCaisse::findById($sessionCaisseId);

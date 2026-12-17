@@ -57,10 +57,11 @@
                                 </div>
                             <?php endif; ?>
 
-                            <!-- Année Académique (Filtre Obligatoire) -->
+                            <!-- Année académique -->
                             <div class="col-md-3">
-                                <label class="form-label fw-bold"><?= _('Année Académique') ?> <span class="text-danger">*</span></label>
-                                <select name="annee_academique_id" class="form-select" required onchange="this.form.submit()">
+                                <label class="form-label fw-bold"><?= _('Année Académique') ?></label>
+                                <select name="annee_academique_id" class="form-select" onchange="this.form.submit()">
+                                    <option value="" <?= empty($selected_annee_id) ? 'selected' : '' ?>><?= _('Toutes les années') ?></option>
                                     <?php foreach ($annees as $an): ?>
                                         <option value="<?= $an['id'] ?>" <?= $an['id'] == $selected_annee_id ? 'selected' : '' ?>><?= htmlspecialchars($an['libelle']) ?> <?= $an['est_active'] ? '('._('active').')' : '' ?></option>
                                     <?php endforeach; ?>

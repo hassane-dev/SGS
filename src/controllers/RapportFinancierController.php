@@ -22,53 +22,75 @@ class RapportFinancierController {
     }
 
     public function index() {
-        $this->checkAccess('view');
+        $this->checkAccess('view_reports', 'finance');
         $lycee_id = Auth::getLyceeId();
         $db = Database::getInstance();
 
-        $activeYear = AnneeAcademique::findActive();
+        $activeYear = $lycee_id ? AnneeAcademique::findActive((int)$lycee_id) : null;
 
-        $date_debut = $_GET['date_debut'] ?? date('Y-m-01');
-        $date_fin = $_GET['date_fin'] ?? date('Y-m-d');
+        // Sans période explicitement demandée, le rapport couvre tout l'historique.
+        // La période du mois courant masquait les écritures antérieures par défaut.
+        $date_debut = trim((string)($_GET['date_debut'] ?? ''));
+        $date_fin = trim((string)($_GET['date_fin'] ?? ''));
+
+        $dateCondition = static function (string $column, string $prefix, string $start, string $end): array {
+            $sql = '';
+            $params = [];
+            if ($start !== '') {
+                $sql .= " AND DATE($column) >= :{$prefix}_start";
+                $params[$prefix . '_start'] = $start;
+            }
+            if ($end !== '') {
+                $sql .= " AND DATE($column) <= :{$prefix}_end";
+                $params[$prefix . '_end'] = $end;
+            }
+            return [$sql, $params];
+        };
 
         // 1. Totaux par type
+        [$inscriptionDates, $inscriptionDateParams] = $dateCondition('date_inscription', 'i1', $date_debut, $date_fin);
+        [$mensualiteDates, $mensualiteDateParams] = $dateCondition('md.date_paiement', 'm1', $date_debut, $date_fin);
         $stmt = $db->prepare("
             SELECT type, SUM(montant) as total
             FROM (
-                SELECT 'Inscription' as type, montant_verse as montant FROM inscriptions WHERE lycee_id = :l1 AND DATE(date_inscription) BETWEEN :d1 AND :d2 AND statut = 'valide'
+                SELECT 'Inscription' as type, montant_verse as montant FROM inscriptions WHERE lycee_id = :l1{$inscriptionDates} AND statut = 'valide'
                 UNION ALL
-                SELECT 'Mensualité' as type, md.montant FROM mensualite_details md JOIN mensualites m ON md.mensualite_id = m.id_mensualite WHERE m.lycee_id = :l2 AND DATE(md.date_paiement) BETWEEN :d3 AND :d4 AND md.statut = 'valide'
+                SELECT 'Mensualité' as type, md.montant FROM mensualite_details md JOIN mensualites m ON md.mensualite_id = m.id_mensualite WHERE m.lycee_id = :l2{$mensualiteDates} AND md.statut = 'valide'
             ) as t
             GROUP BY type
         ");
-        $stmt->execute(['l1' => $lycee_id, 'd1' => $date_debut, 'd2' => $date_fin, 'l2' => $lycee_id, 'd3' => $date_debut, 'd4' => $date_fin]);
+        $stmt->execute(array_merge(['l1' => $lycee_id, 'l2' => $lycee_id], $inscriptionDateParams, $mensualiteDateParams));
         $statsType = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         // 2. Totaux par mode de paiement
+        [$inscriptionDates, $inscriptionDateParams] = $dateCondition('date_inscription', 'i2', $date_debut, $date_fin);
+        [$mensualiteDates, $mensualiteDateParams] = $dateCondition('md.date_paiement', 'm2', $date_debut, $date_fin);
         $stmt = $db->prepare("
             SELECT mode, SUM(montant) as total
             FROM (
-                SELECT 'Espèces' as mode, montant_verse as montant FROM inscriptions WHERE lycee_id = :l1 AND DATE(date_inscription) BETWEEN :d1 AND :d2 AND statut = 'valide'
+                SELECT 'Espèces' as mode, montant_verse as montant FROM inscriptions WHERE lycee_id = :l1{$inscriptionDates} AND statut = 'valide'
                 UNION ALL
-                SELECT mode_paiement as mode, montant FROM mensualite_details md JOIN mensualites m ON md.mensualite_id = m.id_mensualite WHERE m.lycee_id = :l2 AND DATE(md.date_paiement) BETWEEN :d3 AND :d4 AND md.statut = 'valide'
+                SELECT mode_paiement as mode, montant FROM mensualite_details md JOIN mensualites m ON md.mensualite_id = m.id_mensualite WHERE m.lycee_id = :l2{$mensualiteDates} AND md.statut = 'valide'
             ) as t
             GROUP BY mode
         ");
-        $stmt->execute(['l1' => $lycee_id, 'd1' => $date_debut, 'd2' => $date_fin, 'l2' => $lycee_id, 'd3' => $date_debut, 'd4' => $date_fin]);
+        $stmt->execute(array_merge(['l1' => $lycee_id, 'l2' => $lycee_id], $inscriptionDateParams, $mensualiteDateParams));
         $statsMode = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         // 3. Évolution quotidienne
+        [$inscriptionDates, $inscriptionDateParams] = $dateCondition('date_inscription', 'i3', $date_debut, $date_fin);
+        [$mensualiteDates, $mensualiteDateParams] = $dateCondition('md.date_paiement', 'm3', $date_debut, $date_fin);
         $stmt = $db->prepare("
             SELECT date, SUM(montant) as total
             FROM (
-                SELECT DATE(date_inscription) as date, montant_verse as montant FROM inscriptions WHERE lycee_id = :l1 AND DATE(date_inscription) BETWEEN :d1 AND :d2 AND statut = 'valide'
+                SELECT DATE(date_inscription) as date, montant_verse as montant FROM inscriptions WHERE lycee_id = :l1{$inscriptionDates} AND statut = 'valide'
                 UNION ALL
-                SELECT DATE(md.date_paiement) as date, md.montant FROM mensualite_details md JOIN mensualites m ON md.mensualite_id = m.id_mensualite WHERE m.lycee_id = :l2 AND DATE(md.date_paiement) BETWEEN :d3 AND :d4 AND md.statut = 'valide'
+                SELECT DATE(md.date_paiement) as date, md.montant FROM mensualite_details md JOIN mensualites m ON md.mensualite_id = m.id_mensualite WHERE m.lycee_id = :l2{$mensualiteDates} AND md.statut = 'valide'
             ) as t
             GROUP BY date
             ORDER BY date ASC
         ");
-        $stmt->execute(['l1' => $lycee_id, 'd1' => $date_debut, 'd2' => $date_fin, 'l2' => $lycee_id, 'd3' => $date_debut, 'd4' => $date_fin]);
+        $stmt->execute(array_merge(['l1' => $lycee_id, 'l2' => $lycee_id], $inscriptionDateParams, $mensualiteDateParams));
         $evolutionQuotidienne = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         // 4. Financial Situation per Class and Annual Situation

@@ -16,6 +16,7 @@ require_once __DIR__ . '/../models/EtatFinancierEleve.php';
 require_once __DIR__ . '/../models/FinanceService.php';
 require_once __DIR__ . '/../models/FinancialStatusService.php';
 require_once __DIR__ . '/../models/ParamGeneral.php';
+require_once __DIR__ . '/../models/ModePaiement.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../core/Auth.php';
 require_once __DIR__ . '/../core/View.php';
@@ -428,10 +429,8 @@ class PaiementController {
         $this->checkAccess('view');
         $lycee_id = Auth::getLyceeId();
         $db = Database::getInstance();
-        $activeYear = AnneeAcademique::findActive();
-
-        $date_debut = $_GET['date_debut'] ?? date('Y-m-01');
-        $date_fin = $_GET['date_fin'] ?? date('Y-m-d');
+        $date_debut = trim((string)($_GET['date_debut'] ?? ''));
+        $date_fin = trim((string)($_GET['date_fin'] ?? ''));
         $search = $_GET['search'] ?? '';
 
         $sql = "
@@ -485,15 +484,22 @@ class PaiementController {
                 LEFT JOIN utilisateurs u ON m.user_id = u.id_user
                 WHERE m.lycee_id = :l2
             ) as transactions
-            WHERE DATE(date) BETWEEN :d1 AND :d2
+            WHERE 1 = 1
         ";
 
         $params = [
             'l1' => $lycee_id,
-            'l2' => $lycee_id,
-            'd1' => $date_debut,
-            'd2' => $date_fin
+            'l2' => $lycee_id
         ];
+
+        if ($date_debut !== '') {
+            $sql .= " AND DATE(transactions.date) >= :date_debut";
+            $params['date_debut'] = $date_debut;
+        }
+        if ($date_fin !== '') {
+            $sql .= " AND DATE(transactions.date) <= :date_fin";
+            $params['date_fin'] = $date_fin;
+        }
 
         if (!empty($search)) {
             $sql .= " AND (nom LIKE :s1 OR prenom LIKE :s2 OR recu_numero LIKE :s3 OR identifiant_public LIKE :s4)";
@@ -828,14 +834,15 @@ class PaiementController {
         // Récupérer la situation financière via le service centralisé (Point 4 & 6)
         $financialStatus = FinancialStatusService::getStudentFinancialStatus($eleveId, $anneeActive['id']);
 
-        // Récupérer les paramètres généraux (pour les modes de paiement)
-        $paramGeneral = ParamGeneral::findByLyceeId($eleve['lycee_id'] ?? Auth::getLyceeId());
+        // Les canaux de paiement viennent du catalogue dédié, pas de la
+        // modalité de paiement scolaire (avant inscription, fractionné, etc.).
+        $paymentModes = ModePaiement::findByLycee($eleve['lycee_id'] ?? Auth::getLyceeId());
         $nextRecu = Mensualite::generateReceiptNumber($eleve['lycee_id'] ?? Auth::getLyceeId());
 
         View::render('paiements/regler', [
             'eleve' => $eleve,
             'financialStatus' => $financialStatus,
-            'paramGeneral' => $paramGeneral,
+            'paymentModes' => $paymentModes,
             'nextRecu' => $nextRecu,
             'isComptable' => Auth::can('manage', 'paiement')
         ]);
@@ -925,23 +932,21 @@ class PaiementController {
             $lyceeId = $eleve['lycee_id'] ?? Auth::getLyceeId();
             $userId = Auth::user()['id'];
 
-            // Récupérer le mode de paiement par défaut depuis les paramètres
-            $paramGeneral = ParamGeneral::findByLyceeId($lyceeId);
-            $modes = !empty($paramGeneral['modalite_paiement'])
-                ? explode(',', $paramGeneral['modalite_paiement'])
-                : ['Espèces'];
-
-            // On récupère le mode et la référence si fournis (depuis mensualites/pay), sinon auto
-            $modePaiement = $_POST['mode_paiement'] ?? trim($modes[0]);
+            // La modalité scolaire (ex. « fractionné ») n'est pas un canal
+            // d'encaissement. Résoudre le canal réel avant d'enregistrer quoi
+            // que ce soit afin de choisir le bon compte et la bonne session.
+            require_once __DIR__ . '/../services/PaymentRoutingService.php';
+            $modeDemande = trim((string)($_POST['mode_paiement'] ?? 'ESPECES'));
+            $routagePaiement = PaymentRoutingService::resolveDestination($lyceeId, $modeDemande, $userId);
+            $modePaiement = $routagePaiement['mode']['libelle'];
             $reference = $_POST['reference_transaction'] ?? Mensualite::generateReceiptNumber($lyceeId);
             $paiementEffectue = false;
 
             // [Validation Session de Caisse] Obligatoire uniquement pour les règlements en Espèces
-            $modeClean = str_replace(['é', 'è', 'ê', 'ë'], 'e', mb_strtolower(trim($modePaiement), 'UTF-8'));
-            if (in_array($modeClean, ['especes'])) {
+            if ($routagePaiement['mode']['type_canal'] === 'especes') {
                 require_once __DIR__ . '/../models/SessionCaisse.php';
-                $activeSession = SessionCaisse::findActiveByUser($userId, $lyceeId);
-                if (!$activeSession) {
+                $sessionId = $routagePaiement['session_caisse_id'] ?? null;
+                if (!$sessionId) {
                     throw new Exception(_("Veuillez ouvrir votre session de caisse journalière avant d'encaisser un paiement en espèces."));
                 }
 
@@ -952,7 +957,7 @@ class PaiementController {
                     $lockSql .= " FOR UPDATE";
                 }
                 $lockStmt = $db->prepare($lockSql);
-                $lockStmt->execute(['id' => $activeSession['id']]);
+                $lockStmt->execute(['id' => $sessionId]);
                 $sessionStatut = $lockStmt->fetchColumn();
 
                 if ($sessionStatut !== 'ouverte') {
@@ -1087,6 +1092,8 @@ class PaiementController {
                 require_once __DIR__ . '/../models/TreasuryService.php';
                 TreasuryService::registerMovement([
                     'lycee_id' => $lyceeId,
+                    'compte_id' => $routagePaiement['compte_id'],
+                    'session_caisse_id' => $routagePaiement['session_caisse_id'],
                     'source_type' => 'journal_comptable',
                     'source_id' => $journalId,
                     'evenement_type' => 'encaissement',
@@ -1175,6 +1182,8 @@ class PaiementController {
                     require_once __DIR__ . '/../models/TreasuryService.php';
                     TreasuryService::registerMovement([
                         'lycee_id' => $lyceeId,
+                        'compte_id' => $routagePaiement['compte_id'],
+                        'session_caisse_id' => $routagePaiement['session_caisse_id'],
                         'source_type' => 'mensualite_detail',
                         'source_id' => $detailId,
                         'evenement_type' => 'encaissement',
@@ -1261,6 +1270,8 @@ class PaiementController {
                         require_once __DIR__ . '/../models/TreasuryService.php';
                         TreasuryService::registerMovement([
                             'lycee_id' => $lyceeId,
+                            'compte_id' => $routagePaiement['compte_id'],
+                            'session_caisse_id' => $routagePaiement['session_caisse_id'],
                             'source_type' => 'mensualite_detail',
                             'source_id' => $detailId,
                             'evenement_type' => 'encaissement',
@@ -1363,30 +1374,31 @@ class PaiementController {
      * Affiche le Journal Comptable avec filtrage et options d'impression.
      */
     public function journal() {
-        $this->checkAccess('view');
+        if (!Auth::can('view', 'journal')) {
+            $this->checkAccess('view');
+        }
 
         $db = Database::getInstance();
 
-        // 1. Mono vs Multi-établissement
+        // Un utilisateur ne choisit un autre établissement qu'avec le droit global.
         require_once __DIR__ . '/../models/Lycee.php';
-        $lycees = Lycee::findAll();
-        if (count($lycees) > 1) {
-            $lycee_id = $_GET['lycee_id'] ?? Auth::getLyceeId();
-        } else {
-            $lycee_id = !empty($lycees) ? $lycees[0]['id'] : Auth::getLyceeId();
+        $canSelectLycee = Auth::can('view_all_lycees', 'lycee');
+        $lycees = $canSelectLycee ? Lycee::findAll() : [];
+        $lycee_id = Auth::getLyceeId();
+        if ($canSelectLycee && empty($lycee_id) && !empty($lycees)) {
+            $lycee_id = $lycees[0]['id'];
         }
-
-        // 2. Année Académique (Filtre Obligatoire)
-        $activeYear = AnneeAcademique::findActive();
-        $annee_academique_id = $_GET['annee_academique_id'] ?? ($activeYear ? $activeYear['id'] : null);
-
-        // Fallback to first available if none is active or selected
-        if (!$annee_academique_id) {
-            $all_years = AnneeAcademique::findAll();
-            if (!empty($all_years)) {
-                $annee_academique_id = $all_years[0]['id'];
+        if ($canSelectLycee && !empty($_GET['lycee_id'])) {
+            $requestedLyceeId = (int)$_GET['lycee_id'];
+            $allowedLyceeIds = array_map('intval', array_column($lycees, 'id'));
+            if (in_array($requestedLyceeId, $allowedLyceeIds, true)) {
+                $lycee_id = $requestedLyceeId;
             }
         }
+
+        // L'année par défaut doit être active dans l'établissement sélectionné.
+        $activeYear = $lycee_id ? AnneeAcademique::findActive((int)$lycee_id) : null;
+        $annee_academique_id = $_GET['annee_academique_id'] ?? ($activeYear['id'] ?? '');
 
         // 3. View Type
         $view_type = $_GET['view_type'] ?? 'detailed'; // detailed, receipt, class, student
@@ -1467,16 +1479,6 @@ class PaiementController {
             if (!empty($filters['cycle_id'])) {
                 $sql_classes .= " AND c.cycle_id = :cycle_id";
                 $params_classes['cycle_id'] = $filters['cycle_id'];
-            } else {
-                if (!Auth::can('view_all_lycees', 'lycee') && !Auth::can('view_all_cycles', 'cycle')) {
-                    $allowed_cycles = AuthorizationScopeService::getAuthorizedCycleIds();
-                    if (empty($allowed_cycles)) {
-                        $sql_classes .= " AND 1 = 0";
-                    } else {
-                        $inCycles = implode(',', array_map('intval', $allowed_cycles));
-                        $sql_classes .= " AND c.cycle_id IN ({$inCycles})";
-                    }
-                }
             }
             if (!empty($filters['niveau'])) {
                 $sql_classes .= " AND c.niveau = :niveau";
@@ -1552,16 +1554,6 @@ class PaiementController {
             if (!empty($filters['cycle_id'])) {
                 $sql_eleves .= " AND c.cycle_id = :cycle_id";
                 $params_eleves['cycle_id'] = $filters['cycle_id'];
-            } else {
-                if (!Auth::can('view_all_lycees', 'lycee') && !Auth::can('view_all_cycles', 'cycle')) {
-                    $allowed_cycles = AuthorizationScopeService::getAuthorizedCycleIds();
-                    if (empty($allowed_cycles)) {
-                        $sql_eleves .= " AND 1 = 0";
-                    } else {
-                        $inCycles = implode(',', array_map('intval', $allowed_cycles));
-                        $sql_eleves .= " AND c.cycle_id IN ({$inCycles})";
-                    }
-                }
             }
             if (!empty($filters['niveau'])) {
                 $sql_eleves .= " AND c.niveau = :niveau";

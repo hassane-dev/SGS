@@ -191,14 +191,8 @@
                             <div class="mb-3">
                                 <label class="form-label text-white"><?= _('Mode de paiement') ?></label>
                                 <select name="mode_paiement" class="form-select border-0 shadow-none">
-                                    <?php
-                                    $modes = !empty($paramGeneral['modalite_paiement'])
-                                        ? explode(',', $paramGeneral['modalite_paiement'])
-                                        : ['Espèces'];
-                                    foreach ($modes as $m):
-                                        $m = trim($m);
-                                    ?>
-                                        <option value="<?= htmlspecialchars($m) ?>"><?= htmlspecialchars($m) ?></option>
+                                    <?php foreach ($paymentModes as $mode): ?>
+                                        <option value="<?= htmlspecialchars($mode['code']) ?>"><?= htmlspecialchars($mode['libelle']) ?></option>
                                     <?php endforeach; ?>
                                 </select>
                             </div>
