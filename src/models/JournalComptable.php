@@ -44,19 +44,24 @@ class JournalComptable {
             $filters = $lycee_id;
             $lycee_id = $filters['lycee_id'] ?? Auth::getLyceeId();
         }
+        if (empty($lycee_id)) {
+            return [];
+        }
         $db = Database::getInstance();
 
         $sql = "
             SELECT j.*,
                    e.nom as eleve_nom, e.prenom as eleve_prenom, e.identifiant_public as eleve_matricule,
                    u.nom as user_nom, u.prenom as user_prenom,
-                   c.niveau as classe_niveau, c.serie as classe_serie, c.numero as classe_numero, cy.nom_cycle
+                   c.niveau, c.serie, c.numero, cy.nom_cycle
             FROM journal_comptable j
             LEFT JOIN eleves e ON j.eleve_id = e.id_eleve
-            LEFT JOIN etudes et ON j.eleve_id = et.eleve_id AND j.annee_academique_id = et.annee_academique_id
+            LEFT JOIN etudes et ON j.eleve_id = et.eleve_id
+                AND j.annee_academique_id = et.annee_academique_id
+                AND et.lycee_id = j.lycee_id
             LEFT JOIN classes c ON et.classe_id = c.id_classe
             LEFT JOIN cycles cy ON c.cycle_id = cy.id_cycle
-            JOIN utilisateurs u ON j.user_id = u.id_user
+            LEFT JOIN utilisateurs u ON j.user_id = u.id_user
             WHERE j.lycee_id = :lycee_id
         ";
 
@@ -72,16 +77,6 @@ class JournalComptable {
             }
             $sql .= " AND c.cycle_id = :cycle_id";
             $params['cycle_id'] = $filters['cycle_id'];
-        } else {
-            // Apply automatic scope filtering for restricted users (Deny by default)
-            if (Auth::check() && !Auth::can('view_all_lycees', 'lycee') && !Auth::can('view_all_cycles', 'cycle')) {
-                $allowed_cycles = Auth::getAuthorizedCycleIds();
-                if (empty($allowed_cycles)) {
-                    $sql .= " AND 1 = 0";
-                } else {
-                    $sql .= " AND c.cycle_id IN (" . implode(',', array_map('intval', $allowed_cycles)) . ")";
-                }
-            }
         }
         if (!empty($filters['niveau'])) {
             $sql .= " AND c.niveau = :niveau";

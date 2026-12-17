@@ -8,7 +8,10 @@ class GrandLivreService {
     /**
      * Récupère l'historique et le solde progressif d'un compte comptable
      */
-    public static function getAccountDetails($compteId, $dateDebut = null, $dateFin = null) {
+    public static function getAccountDetails($compteId, $dateDebut = null, $dateFin = null, int $lyceeId = 0) {
+        if ($lyceeId <= 0) {
+            return null;
+        }
         $db = Database::getInstance();
 
         // 1. Fetch account details
@@ -28,11 +31,13 @@ class GrandLivreService {
                 FROM ecritures_comptables e
                 JOIN pieces_comptables p ON e.piece_comptable_id = p.id
                 WHERE e.compte_comptable_id = :compte_id
+                AND p.lycee_id = :lycee_id
                 AND p.date_piece < :date_debut
                 AND p.statut <> 'brouillon'
             ");
             $stmt_init->execute([
                 'compte_id' => $compteId,
+                'lycee_id' => $lyceeId,
                 'date_debut' => $dateDebut
             ]);
             $init = $stmt_init->fetch(PDO::FETCH_ASSOC);
@@ -53,10 +58,11 @@ class GrandLivreService {
             JOIN pieces_comptables p ON e.piece_comptable_id = p.id
             JOIN journaux_comptables j ON p.journal_id = j.id
             WHERE e.compte_comptable_id = :compte_id
+            AND p.lycee_id = :lycee_id
             AND p.statut <> 'brouillon'
         ";
 
-        $params = ['compte_id' => $compteId];
+        $params = ['compte_id' => $compteId, 'lycee_id' => $lyceeId];
 
         if ($dateDebut) {
             $sql .= " AND p.date_piece >= :date_debut";
